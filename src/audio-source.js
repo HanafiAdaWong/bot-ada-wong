@@ -528,8 +528,30 @@ async function resolveTracks(query, allowedHosts = [], requester = null, playlis
         });
       }
     } catch (err) {
-      console.warn("YouTube playlist resolving error:", err.message);
+      console.warn("YouTube playlist yt-search error:", err.message);
     }
+
+    try {
+      const pl = await ytdl.getPlaylist(`https://www.youtube.com/playlist?list=${ytListId}`);
+      if (pl?.items?.length > 0) {
+        return pl.items.slice(0, 500).map((v) => {
+          const sec = v.duration || 0;
+          return {
+            title: v.title || "YouTube Video",
+            source: "youtube",
+            url: v.url || `https://www.youtube.com/watch?v=${v.id}`,
+            duration: sec,
+            durationFormatted: formatDuration(sec),
+            thumbnail: v.thumbnail || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
+            requester
+          };
+        });
+      }
+    } catch (err) {
+      console.warn("YouTube playlist ytdl.getPlaylist error:", err.message);
+    }
+
+    throw new Error("Gagal memuat playlist YouTube. Pastikan playlist bersifat Publik atau Tidak Tercantum (Unlisted), bukan Private.");
   }
 
   // 0.5. Cek Spotify Playlist / Album
