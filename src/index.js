@@ -325,13 +325,13 @@ async function connectToVoice(guild, channel, inviterMember = null) {
     queue.voiceStarterName = inviterMember.displayName || inviterMember.user?.username;
   }
 
-  connection.subscribe(queue.player);
-
   try {
     await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
   } catch (err) {
     logger.error(`[${guild.id}] Voice connection timeout:`, err);
+    throw new Error("Bot gagal terhubung ke voice channel. Periksa izin Connect dan Speak.");
   }
+  connection.subscribe(queue.player);
 
   return queue;
 }

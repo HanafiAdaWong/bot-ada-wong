@@ -40,13 +40,19 @@ function readConfig(env = process.env) {
 
   const missing = [];
   if (!token) missing.push("BOT_TOKEN / DISCORD_TOKEN");
+  const dashboardHost = env.DASHBOARD_HOST || "127.0.0.1";
+  const dashboardToken = env.DASHBOARD_TOKEN || "";
+  const isPublicDashboard = dashboardHost !== "127.0.0.1" &&
+    dashboardHost !== "localhost" &&
+    dashboardHost !== "::1";
+  if (isPublicDashboard && !dashboardToken) {
+    missing.push("DASHBOARD_TOKEN");
+  }
   if (missing.length) {
     throw new Error(`Konfigurasi wajib belum diisi: ${missing.join(", ")}.`);
   }
 
   const port = Number(env.PORT || 3000);
-  const dashboardHost = env.DASHBOARD_HOST || "127.0.0.1";
-  const dashboardToken = env.DASHBOARD_TOKEN || "";
 
   return {
     token,

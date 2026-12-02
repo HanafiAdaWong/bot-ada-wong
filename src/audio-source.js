@@ -19,6 +19,23 @@ function formatDuration(seconds) {
   return `${remMins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
 }
 
+async function searchYouTubeVideos(query, limit = 10) {
+  try {
+    const results = await ytdl.search(query, { limit });
+    return results.map((video) => ({
+      title: video.title,
+      url: video.url,
+      seconds: video.lengthSeconds || 0,
+      timestamp: formatDuration(video.lengthSeconds),
+      thumbnail: video.thumbnails?.[1]?.url || video.thumbnails?.[0]?.url || null,
+      image: video.thumbnails?.[0]?.url || null
+    }));
+  } catch (error) {
+    console.warn("YouTube fallback search gagal:", error.message);
+    return [];
+  }
+}
+
 /**
  * Ekstraksi video ID dari berbagai format URL YouTube
  */
@@ -188,18 +205,26 @@ async function fetchLyrics(trackTitle, artistName = "") {
  */
 async function searchTracks(query, requester = null) {
   try {
-    const searchResults = await ytSearch(query.trim());
-    if (!searchResults || !searchResults.videos || searchResults.videos.length === 0) {
-      return [];
+    let videos = [];
+    try {
+      const searchResults = await ytSearch(query.trim());
+      videos = searchResults?.videos?.slice(0, 10) || [];
+    } catch {
+      videos = [];
     }
-    return searchResults.videos.slice(0, 10).map((video) => {
-      const sec = video.seconds || 0;
+    if (videos.length === 0) {
+      videos = await searchYouTubeVideos(query.trim(), 10);
+    }
+    if (videos.length === 0) return [];
+
+    return videos.map((video) => {
+      const sec = video.seconds ?? video.lengthSeconds ?? 0;
       return {
         title: video.title,
         source: "youtube",
         url: video.url,
         duration: sec,
-        durationFormatted: video.timestamp || formatDuration(sec),
+        durationFormatted: video.timestamp || video.duration || formatDuration(sec),
         thumbnail: video.thumbnail || video.image || null,
         requester
       };
@@ -327,16 +352,25 @@ async function resolveTracks(query, allowedHosts = [], requester = null) {
   }
 
   // Fallback YouTube Search
-  const searchResults = await ytSearch(trimmed);
-  if (searchResults && searchResults.videos && searchResults.videos.length > 0) {
-    const video = searchResults.videos[0];
-    const sec = video.seconds || 0;
+  let searchResults = [];
+  try {
+    const ytResults = await ytSearch(trimmed);
+    searchResults = ytResults?.videos?.slice(0, 10) || [];
+  } catch {
+    searchResults = [];
+  }
+  if (searchResults.length === 0) {
+    searchResults = await searchYouTubeVideos(trimmed, 10);
+  }
+  if (searchResults.length > 0) {
+    const video = searchResults[0];
+    const sec = video.seconds ?? video.lengthSeconds ?? 0;
     return [{
       title: video.title || trimmed,
       source: "youtube",
       url: video.url,
       duration: sec,
-      durationFormatted: video.timestamp || formatDuration(sec),
+      durationFormatted: video.timestamp || video.duration || formatDuration(sec),
       thumbnail: video.thumbnail || video.image || null,
       requester
     }];
@@ -454,11 +488,29 @@ async function getAutoplayRecommendation(lastTrack, playedUrls = new Set()) {
  */
 async function openAudioStream(track, allowedHosts = []) {
   if ((track.source === "spotify" || track.source === "deezer" || track.source === "deezer_search") && track.query) {
-    const searchResults = await ytSearch(track.query);
-    if (!searchResults || !searchResults.videos || searchResults.videos.length === 0) {
+    let ytVideo = null;
+    try {
+      const searchResults = await ytSearch(track.query);
+      ytVideo = searchResults?.videos?.[0] || null;
+    } catch {
+      ytVideo = null;
+    }
+    if (!ytVideo) {
+      const fallbackResults = await searchYouTubeVideos(track.query, 5);
+      const first = fallbackResults[0];
+      if (first) {
+        ytVideo = {
+          url: first.url,
+          thumbnail: first.thumbnail,
+          image: first.image,
+          seconds: first.seconds,
+          timestamp: first.timestamp
+        };
+      }
+    }
+    if (!ytVideo) {
       throw new Error(`Tidak dapat menemukan stream audio untuk "${track.title}".`);
     }
-    const ytVideo = searchResults.videos[0];
     track.actualYtUrl = ytVideo.url;
     if (!track.thumbnail) track.thumbnail = ytVideo.thumbnail || ytVideo.image;
     if (!track.duration || track.duration === 0) {
@@ -467,8 +519,7 @@ async function openAudioStream(track, allowedHosts = []) {
     }
     const stream = await ytdl.download(ytVideo.url, {
       filter: { hasAudio: true, hasVideo: false },
-      quality: "highestaudio",
-      highWaterMark: 1 << 25
+      quality: "highestaudio"
     });
     return { stream, type: "arbitrary" };
   }
@@ -477,8 +528,7 @@ async function openAudioStream(track, allowedHosts = []) {
     track.actualYtUrl = track.url;
     const stream = await ytdl.download(track.url, {
       filter: { hasAudio: true, hasVideo: false },
-      quality: "highestaudio",
-      highWaterMark: 1 << 25
+      quality: "highestaudio"
     });
     return { stream, type: "arbitrary" };
   }
