@@ -253,6 +253,9 @@ function createMusicManager({ allowedHosts, logger }) {
       throw new Error(`Antrean penuh (maksimal ${MAX_QUEUE_SIZE} lagu).`);
     }
     queue.preloadedAutoplay = null;
+    if (tracks.length > 1 && queue.loopMode === "track") {
+      queue.loopMode = "off";
+    }
     const added = tracks.slice(0, available);
     queue.tracks.push(...added);
     if (!queue.current) {
