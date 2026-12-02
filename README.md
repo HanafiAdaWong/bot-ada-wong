@@ -4,22 +4,89 @@ Bot musik Discord berbasis Node.js dengan antrean terpisah per server, kontrol s
 
 ## Batasan sumber audio
 
-Bot ini hanya menerima **URL HTTPS stream audio langsung** dari hostname yang Anda masukkan sendiri ke `ALLOWED_AUDIO_HOSTS`. Sumber dan konten harus memang mengizinkan pemutaran ulang melalui Discord. URL halaman Spotify, YouTube, TikTok, atau SoundCloud bukan stream audio langsung; bot ini tidak mengambil audio dari halaman-halaman tersebut atau melewati proteksi platform. Spotify dapat menyediakan metadata lewat API resminya, tetapi integrasi metadata belum diaktifkan dalam versi ini.
+Spotify API hanya menyediakan metadata, bukan stream audio. Playlist Spotify menggunakan adapter REST milik Anda melalui `LICENSED_AUDIO_API_URL`; adapter meminta sumber audio untuk setiap track, mempertahankan urutan playlist, dan melewati hasil yang tidak valid. Provider API harus hanya mengembalikan audio yang benar-benar berhak diputar/didistribusikan ke anggota Discord voice channel. Flag izin dan informasi lisensi dalam respons adalah pernyataan provider Anda, bukan verifikasi legal otomatis oleh bot.
+
+Tanpa endpoint provider dan respons yang cocok dengan kontrak di bawah, `/play` playlist Spotify tidak akan memasukkan track ke queue. Bot tidak memakai hasil pencarian YouTube atau metadata Spotify sebagai audio stream. Playlist YouTube masih memakai pemetaan katalog audio seperti sebelumnya. File lokal berizin dan stream HTTPS langsung yang host-nya tercantum di `ALLOWED_AUDIO_HOSTS` juga tetap didukung.
 
 ## Persiapan
 
 1. Instal Node.js 20.11 atau lebih baru.
 2. Buat aplikasi dan bot di [Discord Developer Portal](https://discord.com/developers/applications), lalu salin token bot dan Application ID.
 3. Undang bot memakai OAuth2 scope `bot` dan `applications.commands`, dengan izin minimum: View Channels, Send Messages, Embed Links, Read Message History, Connect, dan Speak.
-4. Salin `.env.example` menjadi `.env`, lalu isi:
+4. Buat file `.env` di folder utama proyek, lalu isi:
 
    ```env
    DISCORD_TOKEN=token_bot_anda
    CLIENT_ID=application_id_anda
-   ALLOWED_AUDIO_HOSTS=radio.domain-anda.com,cdn.domain-anda.com
+   ALLOWED_AUDIO_HOSTS=radio.domain-anda.com,resolver.domain-anda.com,cdn.domain-anda.com
+   SPOTIFY_CLIENT_ID=client_id_spotify
+   SPOTIFY_CLIENT_SECRET=client_secret_spotify
+   YOUTUBE_API_KEY=api_key_youtube
+   LICENSED_AUDIO_API_URL=https://resolver.domain-anda.com/v1/resolve
+   LICENSED_AUDIO_API_TOKEN=token_provider_opsional
    ```
 
-   Masukkan hostname persis dan hanya host yang Anda percaya/berwenang gunakan. Jangan bagikan token dan jangan masukkan `.env` ke repository.
+   Masukkan hostname persis untuk endpoint resolver dan host stream; hanya gunakan host yang Anda percaya/berwenang gunakan. `LICENSED_AUDIO_API_TOKEN` opsional dan dikirim sebagai Bearer token. Jangan bagikan token dan jangan masukkan `.env` ke repository.
+
+   Spotify API hanya digunakan untuk metadata playlist, bukan audio. Endpoint Spotify [Get Playlist Items](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items) saat ini menyatakan bahwa tracklist hanya dapat diakses untuk playlist milik pengguna yang terautentikasi atau playlist yang ia kolaborasikan. Karena itu playlist publik milik orang lain dapat ditolak Spotify (misalnya HTTP 403); Client Credentials tidak menjamin akses. Bot menampilkan error API tersebut dan tidak mengklaim playlist berhasil diimpor. Untuk YouTube, aktifkan YouTube Data API v3 pada Google Cloud project.
+5. Implementasikan endpoint provider agar menerima satu track per request. Adapter mengirim `POST` JSON ke URL `LICENSED_AUDIO_API_URL` dengan bentuk:
+
+   ```json
+   {
+     "spotifyTrackId": "SPOTIFY_TRACK_ID",
+     "title": "Nama track",
+     "artists": ["Nama artis"],
+     "duration": 215,
+     "spotifyUrl": "https://open.spotify.com/track/SPOTIFY_TRACK_ID",
+     "playlistIndex": 0
+   }
+   ```
+
+   `playlistIndex` dimulai dari `0`. Untuk track yang tidak tersedia, kembalikan:
+
+   ```json
+   {
+     "status": "not_found",
+     "reason": "Track tidak tersedia dengan hak Discord yang sesuai."
+   }
+   ```
+
+   Untuk track yang cocok dan berizin, kembalikan:
+
+   ```json
+   {
+     "status": "matched",
+     "spotifyTrackId": "SPOTIFY_TRACK_ID",
+     "audio": {
+       "title": "Nama track yang ditemukan",
+       "artist": "Nama artis",
+       "streamUrl": "https://cdn.domain-anda.com/audio/track.mp3",
+       "durationSeconds": 215
+     },
+     "rights": {
+       "authorizedForDiscord": true,
+       "licenseName": "Nama lisensi atau dasar izin",
+       "licenseUrl": "https://domain-anda.com/licenses/track",
+       "attribution": "Kredit yang harus ditampilkan, jika ada"
+     }
+   }
+   ```
+
+   `authorizedForDiscord` hanya boleh `true` jika pemegang hak/provider memang memberi izin untuk penggunaan tersebut. Bot memeriksa ID Spotify, format lisensi, HTTPS, dan host stream yang diizinkan, tetapi tidak dapat mengaudit kebenaran izin. Endpoint harus mengembalikan URL stream langsung, bukan halaman web atau URL Spotify.
+6. Untuk playlist YouTube, siapkan `data/audio-catalog.json` dengan pasangan ID video dan file atau stream audio berizin. File contoh `audio-catalog.example.json` disalin otomatis saat pertama kali playlist YouTube diminta. Untuk file lokal, taruh audio di `data/audio/` dan gunakan path relatif terhadap folder tersebut:
+
+   ```json
+   {
+     "spotify": {
+       "SPOTIFY_TRACK_ID": { "file": "lagu-1.mp3" }
+     },
+     "youtube": {
+       "YOUTUBE_VIDEO_ID": { "url": "https://cdn.domain-anda.com/lagu-1.mp3" }
+     }
+   }
+   ```
+
+   Untuk URL, alamat harus HTTPS, berupa stream langsung, dan host-nya harus cocok persis dengan `ALLOWED_AUDIO_HOSTS`. File lokal harus berada di `data/audio/`. `data/` tidak dimasukkan ke Git.
 
 ## Menjalankan di Windows
 
@@ -37,7 +104,7 @@ Dashboard status tersedia di `http://127.0.0.1:3000`. Untuk memakai panel pengat
 
 ## Perintah bot
 
-- `/play url:<URL>` — tambah stream langsung ke antrean.
+- `/play query:<judul, URL stream, atau playlist Spotify/YouTube>` — tambah lagu/playlist ke antrean. Playlist dibatasi 100 track per impor. Playlist Spotify memerlukan API provider berizin sesuai kontrak di atas; playlist YouTube memakai katalog audio.
 - `/pause`, `/resume`, `/skip`, `/stop`
 - `/queue`, `/nowplaying`, `/volume level:<0-100>`
 - `/autoplay aktif:<true|false>` — mengulang lagu terakhir ketika antrean habis.

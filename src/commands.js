@@ -3,10 +3,10 @@ const { SlashCommandBuilder } = require("discord.js");
 const commands = [
   new SlashCommandBuilder()
     .setName("play")
-    .setDescription("Putar musik dari YouTube, Spotify, Deezer, atau judul lagu")
+    .setDescription("Putar lagu atau impor playlist ke antrean")
     .addStringOption((option) => option
       .setName("query")
-      .setDescription("Judul lagu, link YouTube, Spotify, atau Deezer")
+      .setDescription("Judul, URL stream berizin, atau playlist Spotify/YouTube")
       .setRequired(true)
       .setMaxLength(2000)),
   new SlashCommandBuilder()

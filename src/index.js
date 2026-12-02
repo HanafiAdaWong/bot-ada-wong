@@ -25,6 +25,7 @@ const { createMusicManager } = require("./music-manager");
 const { createSettingsStore } = require("./settings-store");
 const { readConfig } = require("./config");
 const { resolveTracks, fetchLyrics, searchTracks, formatDuration } = require("./audio-source");
+const { parsePlaylistUrl } = require("./playlist-source");
 
 const config = readConfig();
 const settings = createSettingsStore(config.dataDir);
@@ -45,6 +46,22 @@ const searchCache = new Map();
 
 function getDefaults(guildId) {
   return settings.get(guildId);
+}
+
+function applyAutoplaySetting(guildId, queue, enabled, sourceMessage = null) {
+  music.setAutoplay(guildId, enabled, getDefaults(guildId));
+  settings.update(guildId, { autoplay: enabled });
+
+  const messages = new Set([queue.cardMessage, sourceMessage].filter(Boolean));
+  for (const message of messages) {
+    message.edit({ components: createControlRows(queue) }).catch((error) => {
+      logger.error(`[${guildId}] Gagal memperbarui tombol AutoPlay:`, error);
+    });
+  }
+
+  return enabled
+    ? "📻 **Autoplay aktif**: Bot akan mencari lagu rekomendasi sesuai genre & artis saat antrean habis."
+    : "📻 Autoplay dimatikan.";
 }
 
 /**
@@ -138,9 +155,12 @@ function createMusicCard(statusTitle, track, queue, guild) {
   }
   const elapsedFormatted = formatDuration(elapsedSec);
   const progressBar = createProgressBar(elapsedSec, track.duration);
+  const trackTitle = track.url?.startsWith("http")
+    ? `[${track.title}](${track.url})`
+    : `**${track.title}**`;
 
   const descriptionLines = [
-    `[${track.title}](${track.url?.startsWith("http") ? track.url : "https://youtube.com"})`,
+    trackTitle,
     "",
     `• Added by ${requesterDisplay}`,
     `• \`${channelName}\``,
@@ -150,6 +170,12 @@ function createMusicCard(statusTitle, track, queue, guild) {
     `${progressBar}`,
     `\`${elapsedFormatted}\`${" ".repeat(25)}\`${duration}\``
   ];
+  if (track.attribution) {
+    descriptionLines.push("", `Attribution: ${track.attribution}`);
+  }
+  if (track.license && track.licenseUrl) {
+    descriptionLines.push(`License: ${track.license} — ${track.licenseUrl}`);
+  }
 
   const embed = new EmbedBuilder()
     .setColor(0x5865F2)
@@ -425,10 +451,8 @@ async function handleButton(interaction) {
 
     case "ada_autoplay_toggle": {
       const nextState = !queue.autoplay;
-      music.setAutoplay(guildId, nextState, getDefaults(guildId));
-      settings.update(guildId, { autoplay: nextState });
       return interaction.reply({
-        content: nextState ? "🔄 **AutoPlay aktif**: Lagu rekomendasi genre serupa akan diputar otomatis." : "🔄 **AutoPlay nonaktif**.",
+        content: applyAutoplaySetting(guildId, queue, nextState, interaction.message),
         ephemeral: true
       });
     }
@@ -526,6 +550,10 @@ async function executePlay(query, member, guild, channel, textChannel, sendReply
   const guildId = guild.id;
   const queue = music.getQueue(guildId, getDefaults(guildId));
   queue.textChannel = textChannel;
+  let statusMessage = null;
+  const updateReply = (payload) => statusMessage?.edit
+    ? statusMessage.edit(payload)
+    : sendReply(payload);
 
   const voiceChannel = member?.voice?.channel;
   if (!voiceChannel) {
@@ -549,30 +577,37 @@ async function executePlay(query, member, guild, channel, textChannel, sendReply
 
     await connectToVoice(guild, voiceChannel, member);
 
-    const tracks = await resolveTracks(query, config.allowedAudioHosts, requesterName);
+    const playlist = parsePlaylistUrl(query.trim());
+    if (playlist) {
+      statusMessage = await sendReply({
+        content: `🔎 Membaca playlist ${playlist.provider === "spotify" ? "Spotify" : "YouTube"} dan memeriksa sumber audio berizin...`
+      });
+    }
+
+    const tracks = await resolveTracks(query, config.allowedAudioHosts, requesterName, config);
     if (!tracks || tracks.length === 0) {
-      return sendReply(`Tidak dapat menemukan lagu untuk "${query}".`);
+      return updateReply(`Tidak dapat menemukan lagu untuk "${query}".`);
     }
 
     for (const t of tracks) {
       t.requesterId = requesterId;
     }
 
-    if (tracks.length === 1) {
+    if (tracks.length === 1 && !tracks[0].playlistInfo) {
       const track = tracks[0];
       const isFirst = !queue.current && queue.tracks.length === 0;
       music.addTrack(guildId, track, getDefaults(guildId));
 
       if (!isFirst) {
         const card = createMusicCard("Added to queue", track, queue, guild);
-        const replyMsg = await sendReply({ embeds: [card], components: createControlRows(queue) });
+        const replyMsg = await updateReply({ embeds: [card], components: createControlRows(queue) });
         // Hapus notif 'Added to queue' setelah 15 detik agar chat bersih
         if (replyMsg?.delete) {
           setTimeout(() => replyMsg.delete().catch(() => {}), 15000);
         }
         return replyMsg;
       } else {
-        const loadingMsg = await sendReply({ content: `🎵 Memuat dan memutar **${track.title}**...` });
+        const loadingMsg = await updateReply({ content: `🎵 Memuat dan memutar **${track.title}**...` });
         // Hapus pesan loading setelah 5 detik begitu kartu utama muncul
         if (loadingMsg?.delete) {
           setTimeout(() => loadingMsg.delete().catch(() => {}), 5000);
@@ -581,14 +616,38 @@ async function executePlay(query, member, guild, channel, textChannel, sendReply
       }
     } else {
       const { count } = music.addTracks(guildId, tracks, getDefaults(guildId));
+      const playlistInfo = tracks[0].playlistInfo;
+      const description = [
+        `🎵 Diminta oleh: <@${requesterId}>`,
+        `Antrean saat ini: **${queue.tracks.length} lagu**`
+      ];
+      if (count < tracks.length) {
+        description.push(`${tracks.length - count} track dilewati karena kapasitas antrean tersisa tidak cukup.`);
+      }
+      if (playlistInfo?.unmatched) {
+        description.push(`Tidak ada sumber audio berizin untuk **${playlistInfo.unmatched}** track; track tersebut dilewati.`);
+        const failures = playlistInfo.failedTracks || [];
+        const failureDetails = failures.slice(0, 5)
+          .map((failure) => `• ${failure.playlistIndex + 1}. ${failure.title}: ${failure.reason}`)
+          .join("\n");
+        if (failureDetails) {
+          description.push(`Rincian track dilewati:\n${failureDetails}`);
+        }
+        if (failures.length > 5) {
+          description.push(`Dan ${failures.length - 5} track gagal lainnya.`);
+        }
+      }
+      if (playlistInfo?.truncated) {
+        description.push("Impor dibatasi maksimal 100 track per playlist.");
+      }
       const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setAuthor({ name: "Playlist Added", iconURL: client.user.displayAvatarURL() })
         .setTitle(`Menambahkan ${count} lagu ke antrean`)
-        .setDescription(`🎵 Diminta oleh: <@${requesterId}>\nAntrean saat ini: **${queue.tracks.length} lagu**`)
+        .setDescription(description.join("\n"))
         .setFooter({ text: `Volume: ${queue.volume}% — Ada Wong • ${getIndonesianTime()} WIB` });
 
-      const replyMsg = await sendReply({ embeds: [embed], components: createControlRows(queue) });
+      const replyMsg = await updateReply({ embeds: [embed], components: createControlRows(queue) });
       if (replyMsg?.delete) {
         setTimeout(() => replyMsg.delete().catch(() => {}), 15000);
       }
@@ -596,7 +655,7 @@ async function executePlay(query, member, guild, channel, textChannel, sendReply
     }
   } catch (error) {
     logger.error(`[${guildId}] Play error:`, error);
-    return sendReply(error.message || "Tidak dapat memutar lagu.");
+    return updateReply(error.message || "Tidak dapat memutar lagu.");
   }
 }
 
@@ -768,11 +827,7 @@ async function handleCommand(interaction) {
     }
     case "autoplay": {
       const enabled = interaction.options.getBoolean("aktif", true);
-      music.setAutoplay(guildId, enabled, getDefaults(guildId));
-      settings.update(guildId, { autoplay: enabled });
-      return interaction.reply(enabled
-        ? "📻 **Autoplay aktif**: Bot akan mencari lagu rekomendasi sesuai genre & artis."
-        : "📻 Autoplay dimatikan.");
+      return interaction.reply(applyAutoplaySetting(guildId, queue, enabled));
     }
     case "loop": {
       const mode = interaction.options.getString("mode", true);

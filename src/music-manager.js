@@ -86,6 +86,7 @@ function createMusicManager({ allowedHosts, logger }) {
       queue.skipCurrent = false;
 
       if (previous) {
+        if (previous.catalogTrack) queue.preloadedAutoplay = null;
         queue.lastTrack = previous;
         if (previous.url) queue.playedUrls.add(previous.url);
         if (previous.title) queue.playedUrls.add(previous.title.toLowerCase());
@@ -95,7 +96,7 @@ function createMusicManager({ allowedHosts, logger }) {
           queue.tracks.unshift(previous);
         } else if (!skipped && queue.loopMode === "queue") {
           queue.tracks.push(previous);
-        } else if (queue.autoplay && queue.tracks.length === 0) {
+        } else if (queue.autoplay && queue.tracks.length === 0 && !previous.catalogTrack) {
           // Gunakan preloadedAutoplay instan tanpa delay 0 detik!
           if (queue.preloadedAutoplay) {
             queue.tracks.push(queue.preloadedAutoplay);
@@ -210,10 +211,10 @@ function createMusicManager({ allowedHosts, logger }) {
       events.emit("trackStart", { guildId, queue, track });
 
       // Pre-fetch lagu Autoplay berikutnya di latar belakang (Background) agar transisi 0 delay
-      if (queue.autoplay && queue.tracks.length === 0) {
+      if (queue.autoplay && queue.tracks.length === 0 && !track.catalogTrack) {
         getAutoplayRecommendation(track, queue.playedUrls)
           .then((pre) => {
-            if (pre && generation === queue.generation) {
+            if (pre && generation === queue.generation && queue.tracks.length === 0) {
               queue.preloadedAutoplay = pre;
             }
           })
@@ -237,6 +238,7 @@ function createMusicManager({ allowedHosts, logger }) {
     if (queue.tracks.length >= MAX_QUEUE_SIZE) {
       throw new Error(`Antrean penuh (maksimal ${MAX_QUEUE_SIZE} lagu).`);
     }
+    queue.preloadedAutoplay = null;
     queue.tracks.push(track);
     if (!queue.current) {
       void playNext(guildId, queue);
@@ -250,6 +252,7 @@ function createMusicManager({ allowedHosts, logger }) {
     if (available <= 0) {
       throw new Error(`Antrean penuh (maksimal ${MAX_QUEUE_SIZE} lagu).`);
     }
+    queue.preloadedAutoplay = null;
     const added = tracks.slice(0, available);
     queue.tracks.push(...added);
     if (!queue.current) {

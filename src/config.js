@@ -53,16 +53,23 @@ function readConfig(env = process.env) {
   }
 
   const port = Number(env.PORT || 3000);
+  const dataDir = path.resolve(env.DATA_DIR || "./data");
 
   return {
     token,
     clientId,
     guildId: env.GUILD_ID || "",
     allowedAudioHosts: parseAllowedHosts(env.ALLOWED_AUDIO_HOSTS),
+    spotifyClientId: (env.SPOTIFY_CLIENT_ID || "").trim(),
+    spotifyClientSecret: (env.SPOTIFY_CLIENT_SECRET || "").trim(),
+    youtubeApiKey: (env.YOUTUBE_API_KEY || "").trim(),
+    licensedAudioApiUrl: (env.LICENSED_AUDIO_API_URL || "").trim(),
+    licensedAudioApiToken: (env.LICENSED_AUDIO_API_TOKEN || "").trim(),
     port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 3000,
     dashboardHost,
     dashboardToken,
-    dataDir: path.resolve(env.DATA_DIR || "./data")
+    dataDir,
+    audioCatalogPath: path.join(dataDir, "audio-catalog.json")
   };
 }
 

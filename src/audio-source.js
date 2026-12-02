@@ -1,11 +1,24 @@
 const { Ytdl } = require("@distube/ytdl-core");
 const ytSearch = require("yt-search");
 const { Readable } = require("node:stream");
+const fs = require("node:fs");
 const { validateAudioUrl } = require("./config");
+const { createLicensedAudioResolver } = require("./licensed-audio-provider");
+const {
+  parsePlaylistUrl,
+  getPlaylistMetadata,
+  readAudioCatalog,
+  resolvePlaylist
+} = require("./playlist-source");
 
 const ytdl = new Ytdl();
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
+
+function resolverFailureReason(value, fallback) {
+  if (typeof value !== "string" || !value.trim()) return fallback;
+  return value.trim().replace(/\s+/g, " ").slice(0, 180);
+}
 
 function formatDuration(seconds) {
   if (!seconds || isNaN(seconds)) return "00:00";
@@ -235,11 +248,155 @@ async function searchTracks(query, requester = null) {
   }
 }
 
+async function resolveSpotifyPlaylist(url, allowedHosts, requester, playlistConfig) {
+  const resolveLicensedAudio = typeof playlistConfig.resolveLicensedAudio === "function"
+    ? playlistConfig.resolveLicensedAudio
+    : createLicensedAudioResolver({
+      apiUrl: playlistConfig.licensedAudioApiUrl,
+      apiToken: playlistConfig.licensedAudioApiToken,
+      allowedHosts,
+      fetchImpl: playlistConfig.fetchImpl
+    });
+
+  const playlist = await getPlaylistMetadata(url, playlistConfig);
+  if (!playlist || playlist.provider !== "spotify") {
+    throw new Error("Tidak dapat membaca metadata playlist Spotify.");
+  }
+
+  const resolvedTracks = new Array(playlist.items.length);
+  const failedTracks = new Array(playlist.items.length);
+  let nextIndex = 0;
+
+  async function resolveTrack(index) {
+    const item = playlist.items[index];
+    const request = {
+      ...item,
+      playlistIndex: index
+    };
+    try {
+      const result = await resolveLicensedAudio(request);
+      if (!result || result.status === "not_found") {
+        failedTracks[index] = {
+          playlistIndex: index,
+          title: item.title,
+          reason: resolverFailureReason(result?.reason, "Provider tidak menemukan track yang cocok.")
+        };
+        return;
+      }
+
+      const audio = result.audio;
+      const rights = result.rights;
+      if (
+        result.status !== "matched" ||
+        result.spotifyTrackId !== item.id ||
+        typeof audio?.streamUrl !== "string" ||
+        typeof audio.title !== "string" ||
+        !audio.title.trim() ||
+        typeof audio.artist !== "string" ||
+        !audio.artist.trim() ||
+        rights?.authorizedForDiscord !== true ||
+        typeof rights.licenseName !== "string" ||
+        !rights.licenseName.trim() ||
+        typeof rights.licenseUrl !== "string" ||
+        !rights.licenseUrl.trim()
+      ) {
+        failedTracks[index] = {
+          playlistIndex: index,
+          title: item.title,
+          reason: "Respons provider tidak memenuhi kontrak kecocokan, stream, atau hak Discord."
+        };
+        return;
+      }
+
+      const licenseUrl = new URL(rights.licenseUrl);
+      if (licenseUrl.protocol !== "https:" || licenseUrl.username || licenseUrl.password) {
+        failedTracks[index] = {
+          playlistIndex: index,
+          title: item.title,
+          reason: "URL lisensi dari provider tidak valid."
+        };
+        return;
+      }
+      const streamUrl = validateAudioUrl(audio.streamUrl, allowedHosts).toString();
+      const duration = Number.isFinite(audio.durationSeconds) && audio.durationSeconds > 0
+        ? Math.floor(audio.durationSeconds)
+        : item.duration;
+      resolvedTracks[index] = {
+        title: item.title,
+        artist: item.artist,
+        source: "direct",
+        url: streamUrl,
+        duration,
+        durationFormatted: duration ? formatDuration(duration) : "00:00",
+        thumbnail: item.thumbnail,
+        license: rights.licenseName.trim(),
+        licenseUrl: licenseUrl.toString(),
+        attribution: typeof rights.attribution === "string" ? rights.attribution.trim().slice(0, 300) : "",
+        requester
+      };
+    } catch (error) {
+      failedTracks[index] = {
+        playlistIndex: index,
+        title: item.title,
+        reason: resolverFailureReason(error.message, "Resolver gagal.")
+      };
+      console.warn(`Resolver audio playlist gagal untuk "${item.title}":`, error.message);
+    }
+  }
+
+  const workerCount = Math.min(5, playlist.items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < playlist.items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      await resolveTrack(index);
+    }
+  }));
+
+  const tracks = resolvedTracks.filter(Boolean);
+  const failed = failedTracks.filter(Boolean);
+  if (tracks.length === 0) {
+    const failureDetails = failed.slice(0, 3)
+      .map((failure) => `${failure.playlistIndex + 1}. ${failure.title}: ${failure.reason}`)
+      .join(" | ");
+    const remaining = failed.length > 3 ? ` (+${failed.length - 3} lainnya)` : "";
+    throw new Error(
+      `Provider audio tidak mengembalikan stream berizin yang valid untuk ${playlist.items.length} track playlist Spotify.` +
+      (failureDetails ? ` Track dilewati: ${failureDetails}${remaining}` : "")
+    );
+  }
+
+  const playlistInfo = {
+    provider: "spotify",
+    total: playlist.total,
+    processed: playlist.processed,
+    unmatched: failed.length,
+    failedTracks: failed,
+    truncated: playlist.total > playlist.processed
+  };
+  return tracks.map((track) => ({ ...track, playlistInfo }));
+}
+
 /**
  * Resolve query/URL into track objects
  */
-async function resolveTracks(query, allowedHosts = [], requester = null) {
+async function resolveTracks(query, allowedHosts = [], requester = null, playlistConfig = {}) {
   const trimmed = query.trim();
+
+  const playlistUrl = parsePlaylistUrl(trimmed);
+  if (playlistUrl?.provider === "spotify") {
+    return resolveSpotifyPlaylist(trimmed, allowedHosts, requester, playlistConfig);
+  }
+
+  if (playlistUrl) {
+    const catalog = readAudioCatalog(playlistConfig.audioCatalogPath);
+    return resolvePlaylist(trimmed, {
+      ...playlistConfig,
+      catalog,
+      allowedHosts,
+      requester
+    });
+  }
 
   // 1. Cek YouTube URL (watch, youtu.be, shorts)
   const ytVideoId = extractYouTubeId(trimmed);
@@ -309,27 +466,18 @@ async function resolveTracks(query, allowedHosts = [], requester = null) {
 
   // 5. Direct audio URL
   if (/^https?:\/\//i.test(trimmed)) {
-    let validUrl = trimmed;
-    if (allowedHosts.length > 0) {
-      try {
-        validUrl = validateAudioUrl(trimmed, allowedHosts).toString();
-      } catch {
-        // abaikan
-      }
-    }
-    if (validUrl === trimmed) {
-      const parsed = new URL(trimmed);
-      const filename = parsed.pathname.split("/").filter(Boolean).pop() || parsed.hostname;
-      return [{
-        title: decodeURIComponent(filename).slice(0, 200),
-        source: "direct",
-        url: trimmed,
-        duration: 0,
-        durationFormatted: "Live Stream",
-        thumbnail: null,
-        requester
-      }];
-    }
+    const validUrl = validateAudioUrl(trimmed, allowedHosts).toString();
+    const parsed = new URL(validUrl);
+    const filename = parsed.pathname.split("/").filter(Boolean).pop() || parsed.hostname;
+    return [{
+      title: decodeURIComponent(filename).slice(0, 200),
+      source: "direct",
+      url: validUrl,
+      duration: 0,
+      durationFormatted: "Live Stream",
+      thumbnail: null,
+      requester
+    }];
   }
 
   // 6. Pencarian default berupa kata kunci/judul lagu via Deezer Metadata (cepat):
@@ -487,6 +635,10 @@ async function getAutoplayRecommendation(lastTrack, playedUrls = new Set()) {
  * Membuka readable audio stream
  */
 async function openAudioStream(track, allowedHosts = []) {
+  if (track.source === "local") {
+    return { stream: fs.createReadStream(track.filePath), type: "arbitrary" };
+  }
+
   if ((track.source === "spotify" || track.source === "deezer" || track.source === "deezer_search") && track.query) {
     let ytVideo = null;
     try {
@@ -539,7 +691,7 @@ async function openAudioStream(track, allowedHosts = []) {
     return { stream: streamInfo.stream, type: streamInfo.type };
   }
 
-  let url = track.url;
+  let url = validateAudioUrl(track.url, allowedHosts).toString();
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error("Audio source request timed out.")), 15_000);
@@ -560,7 +712,7 @@ async function openAudioStream(track, allowedHosts = []) {
       if (!location || redirects === MAX_REDIRECTS) {
         throw new Error("Sumber audio memiliki terlalu banyak redirect.");
       }
-      url = new URL(location, url).toString();
+      url = validateAudioUrl(new URL(location, url).toString(), allowedHosts).toString();
       continue;
     }
 
