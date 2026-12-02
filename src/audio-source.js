@@ -155,7 +155,7 @@ async function resolveDeezer(url, requester) {
         requester
       }];
     } else if ((type === "album" || type === "playlist") && data.tracks?.data) {
-      return data.tracks.data.slice(0, 50).map((t) => {
+      return data.tracks.data.slice(0, 500).map((t) => {
         const title = `${t.artist?.name || data.artist?.name || "Unknown"} - ${t.title}`;
         const sec = t.duration || 0;
         return {
@@ -473,7 +473,7 @@ async function resolveSpotifyCollection(url, requester) {
     if (!Array.isArray(trackList) || trackList.length === 0) return null;
 
     const coverUrl = entity?.coverArt?.sources?.[0]?.url || null;
-    return trackList.slice(0, 50).map((t) => {
+    return trackList.slice(0, 500).map((t) => {
       const artist = t.subtitle || "";
       const title = artist ? `${artist} - ${t.title}` : t.title;
       const sec = Math.floor((t.duration || 0) / 1000);
@@ -514,7 +514,7 @@ async function resolveTracks(query, allowedHosts = [], requester = null, playlis
     try {
       const listResult = await ytSearch({ listId: ytListId });
       if (listResult?.videos?.length > 0) {
-        return listResult.videos.slice(0, 50).map((v) => {
+        return listResult.videos.slice(0, 500).map((v) => {
           const sec = v.duration?.seconds || 0;
           return {
             title: v.title,
@@ -602,7 +602,7 @@ async function resolveTracks(query, allowedHosts = [], requester = null, playlis
         const scPlaylist = await play.soundcloud(trimmed);
         const scTracks = await scPlaylist.all_tracks();
         if (Array.isArray(scTracks) && scTracks.length > 0) {
-          return scTracks.slice(0, 50).map((scInfo) => {
+          return scTracks.slice(0, 500).map((scInfo) => {
             const sec = scInfo.durationInSec || 0;
             return {
               title: scInfo.name || "SoundCloud Track",

@@ -36,7 +36,7 @@ function getFfmpegBinary() {
 }
 
 const ffmpegExecutable = getFfmpegBinary();
-const MAX_QUEUE_SIZE = 100;
+const MAX_QUEUE_SIZE = 500;
 
 function createMusicManager({ allowedHosts, logger }) {
   const queues = new Map();
