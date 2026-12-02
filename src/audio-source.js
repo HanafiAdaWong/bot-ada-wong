@@ -532,6 +532,47 @@ async function resolveTracks(query, allowedHosts = [], requester = null, playlis
     }
 
     try {
+      const plRes = await fetch(`https://www.youtube.com/playlist?list=${ytListId}`, {
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (plRes.ok) {
+        const html = await plRes.text();
+        const m = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
+        if (m) {
+          const data = JSON.parse(m[1]);
+          const videos = [];
+          const walk = (o) => {
+            if (!o || typeof o !== "object" || videos.length >= 500) return;
+            if (o.playlistVideoRenderer?.videoId) {
+              videos.push(o.playlistVideoRenderer);
+              return;
+            }
+            for (const v of Object.values(o)) walk(v);
+          };
+          walk(data);
+          if (videos.length > 0) {
+            return videos.map((v) => {
+              const sec = Number(v.lengthSeconds) || 0;
+              const title = v.title?.runs?.[0]?.text || v.title?.simpleText || "YouTube Video";
+              return {
+                title,
+                source: "youtube",
+                url: `https://www.youtube.com/watch?v=${v.videoId}`,
+                duration: sec,
+                durationFormatted: v.lengthText?.simpleText || formatDuration(sec),
+                thumbnail: `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+                requester
+              };
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("YouTube playlist fetch ytInitialData error:", err.message);
+    }
+
+    try {
       const pl = await ytdl.getPlaylist(`https://www.youtube.com/playlist?list=${ytListId}`);
       if (pl?.items?.length > 0) {
         return pl.items.slice(0, 500).map((v) => {
