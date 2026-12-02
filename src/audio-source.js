@@ -532,12 +532,34 @@ async function resolveTracks(query, allowedHosts = [], requester = null, playlis
     }
 
     try {
-      const plRes = await fetch(`https://www.youtube.com/playlist?list=${ytListId}`, {
-        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" },
-        signal: AbortSignal.timeout(8000)
+      const https = require("node:https");
+      const html = await new Promise((resolve, reject) => {
+        const req = https.get(
+          `https://www.youtube.com/playlist?list=${ytListId}`,
+          {
+            maxHeaderSize: 1048576,
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+              "Accept-Language": "en-US,en;q=0.9"
+            },
+            timeout: 8000
+          },
+          (res) => {
+            if (res.statusCode && res.statusCode >= 400) {
+              res.resume();
+              return reject(new Error(`HTTP ${res.statusCode}`));
+            }
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => { body += chunk; });
+            res.on("end", () => resolve(body));
+          }
+        );
+        req.on("error", reject);
+        req.on("timeout", () => { req.destroy(); reject(new Error("Timeout")); });
       });
-      if (plRes.ok) {
-        const html = await plRes.text();
+
+      if (html) {
         const m = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
         if (m) {
           const data = JSON.parse(m[1]);
