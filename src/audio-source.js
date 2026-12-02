@@ -8,6 +8,7 @@ const {
   parsePlaylistUrl,
   getPlaylistMetadata,
   readAudioCatalog,
+  resolveCatalogAudio,
   resolvePlaylist
 } = require("./playlist-source");
 
@@ -128,7 +129,7 @@ async function resolveSpotify(url, requester) {
  * Resolves Deezer link (track/album)
  */
 async function resolveDeezer(url, requester) {
-  const match = url.match(/deezer\.com\/(?:\w{2}\/)?(track|album)\/(\d+)/i);
+  const match = url.match(/deezer\.com\/(?:\w{2}\/)?(track|album|playlist)\/(\d+)/i);
   if (!match) return null;
   const type = match[1].toLowerCase();
   const id = match[2];
@@ -153,9 +154,9 @@ async function resolveDeezer(url, requester) {
         thumbnail: data.album?.cover_big || data.album?.cover || null,
         requester
       }];
-    } else if (type === "album" && data.tracks?.data) {
+    } else if ((type === "album" || type === "playlist") && data.tracks?.data) {
       return data.tracks.data.slice(0, 50).map((t) => {
-        const title = `${t.artist?.name || data.artist?.name} - ${t.title}`;
+        const title = `${t.artist?.name || data.artist?.name || "Unknown"} - ${t.title}`;
         const sec = t.duration || 0;
         return {
           title,
@@ -166,7 +167,7 @@ async function resolveDeezer(url, requester) {
           url: t.link,
           duration: sec,
           durationFormatted: formatDuration(sec),
-          thumbnail: data.cover_big || data.cover || null,
+          thumbnail: t.album?.cover_big || t.album?.cover || data.cover_big || data.picture_big || data.cover || null,
           requester
         };
       });
@@ -249,32 +250,103 @@ async function searchTracks(query, requester = null) {
 }
 
 async function resolveSpotifyPlaylist(url, allowedHosts, requester, playlistConfig) {
-  const resolveLicensedAudio = typeof playlistConfig.resolveLicensedAudio === "function"
-    ? playlistConfig.resolveLicensedAudio
-    : createLicensedAudioResolver({
-      apiUrl: playlistConfig.licensedAudioApiUrl,
-      apiToken: playlistConfig.licensedAudioApiToken,
-      allowedHosts,
-      fetchImpl: playlistConfig.fetchImpl
-    });
-
   const playlist = await getPlaylistMetadata(url, playlistConfig);
   if (!playlist || playlist.provider !== "spotify") {
     throw new Error("Tidak dapat membaca metadata playlist Spotify.");
   }
 
+  const catalogPath = playlistConfig.audioCatalogPath || "data/audio-catalog.json";
+  const catalog = playlistConfig.catalog || (playlistConfig.audioCatalogPath
+    ? readAudioCatalog(playlistConfig.audioCatalogPath)
+    : { spotify: {} });
+  let resolveLicensedAudio = typeof playlistConfig.resolveLicensedAudio === "function"
+    ? playlistConfig.resolveLicensedAudio
+    : null;
   const resolvedTracks = new Array(playlist.items.length);
   const failedTracks = new Array(playlist.items.length);
   let nextIndex = 0;
 
+  function getLicensedAudioResolver() {
+    if (!resolveLicensedAudio && playlistConfig.licensedAudioApiUrl) {
+      resolveLicensedAudio = createLicensedAudioResolver({
+        apiUrl: playlistConfig.licensedAudioApiUrl,
+        apiToken: playlistConfig.licensedAudioApiToken,
+        allowedHosts,
+        fetchImpl: playlistConfig.fetchImpl
+      });
+    }
+    return resolveLicensedAudio;
+  }
+
   async function resolveTrack(index) {
     const item = playlist.items[index];
+    const catalogEntry = catalog.spotify?.[item.id];
+    if (catalogEntry) {
+      try {
+        const rights = catalogEntry.rights;
+        if (
+          rights?.authorizedForDiscord !== true ||
+          typeof rights.licenseName !== "string" ||
+          !rights.licenseName.trim() ||
+          typeof rights.licenseUrl !== "string" ||
+          !rights.licenseUrl.trim()
+        ) {
+          throw new Error("Katalog track harus menyatakan hak Discord dan informasi lisensi.");
+        }
+
+        const licenseUrl = new URL(rights.licenseUrl);
+        if (licenseUrl.protocol !== "https:" || licenseUrl.username || licenseUrl.password) {
+          throw new Error("URL lisensi di katalog harus HTTPS dan valid.");
+        }
+
+        const audio = resolveCatalogAudio(catalogEntry, {
+          allowedHosts,
+          catalogPath,
+          dataDir: playlistConfig.dataDir || "data",
+          trackId: item.id
+        });
+        const duration = Number.isFinite(catalogEntry.durationSeconds) && catalogEntry.durationSeconds > 0
+          ? Math.floor(catalogEntry.durationSeconds)
+          : item.duration;
+        resolvedTracks[index] = {
+          ...audio,
+          title: item.title,
+          artist: item.artist,
+          duration,
+          durationFormatted: duration ? formatDuration(duration) : "00:00",
+          thumbnail: item.thumbnail,
+          license: rights.licenseName.trim(),
+          licenseUrl: licenseUrl.toString(),
+          attribution: typeof rights.attribution === "string" ? rights.attribution.trim().slice(0, 300) : "",
+          requester
+        };
+        return;
+      } catch (error) {
+        failedTracks[index] = {
+          playlistIndex: index,
+          title: item.title,
+          reason: resolverFailureReason(error.message, "Entri katalog audio tidak valid.")
+        };
+        return;
+      }
+    }
+
+    const resolver = getLicensedAudioResolver();
+    if (!resolver) {
+      failedTracks[index] = {
+        playlistIndex: index,
+        title: item.title,
+        reason: "Audio belum dipetakan di data/audio-catalog.json dan LICENSED_AUDIO_API_URL belum dikonfigurasi."
+      };
+      return;
+    }
+
     const request = {
       ...item,
       playlistIndex: index
     };
     try {
-      const result = await resolveLicensedAudio(request);
+      const result = await resolver(request);
       if (!result || result.status === "not_found") {
         failedTracks[index] = {
           playlistIndex: index,
@@ -361,7 +433,7 @@ async function resolveSpotifyPlaylist(url, allowedHosts, requester, playlistConf
       .join(" | ");
     const remaining = failed.length > 3 ? ` (+${failed.length - 3} lainnya)` : "";
     throw new Error(
-      `Provider audio tidak mengembalikan stream berizin yang valid untuk ${playlist.items.length} track playlist Spotify.` +
+        `Tidak ada stream audio berizin yang valid untuk ${playlist.items.length} track playlist Spotify.` +
       (failureDetails ? ` Track dilewati: ${failureDetails}${remaining}` : "")
     );
   }
@@ -377,25 +449,93 @@ async function resolveSpotifyPlaylist(url, allowedHosts, requester, playlistConf
   return tracks.map((track) => ({ ...track, playlistInfo }));
 }
 
+async function resolveSpotifyCollection(url, requester) {
+  const match = url.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(playlist|album)\/([A-Za-z0-9]+)/i)
+    || url.match(/^spotify:(playlist|album):([A-Za-z0-9]+)/i);
+  if (!match) return null;
+
+  const type = match[1].toLowerCase();
+  const id = match[2];
+
+  try {
+    const res = await fetch(`https://open.spotify.com/embed/${type}/${id}`, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const nextDataMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>(.*?)<\/script>/);
+    if (!nextDataMatch) return null;
+
+    const data = JSON.parse(nextDataMatch[1]);
+    const entity = data?.props?.pageProps?.state?.data?.entity;
+    const trackList = entity?.trackList;
+    if (!Array.isArray(trackList) || trackList.length === 0) return null;
+
+    const coverUrl = entity?.coverArt?.sources?.[0]?.url || null;
+    return trackList.slice(0, 50).map((t) => {
+      const artist = t.subtitle || "";
+      const title = artist ? `${artist} - ${t.title}` : t.title;
+      const sec = Math.floor((t.duration || 0) / 1000);
+      return {
+        title,
+        query: `${t.title} ${artist} official audio`.trim(),
+        artist,
+        source: "spotify",
+        url,
+        duration: sec,
+        durationFormatted: sec > 0 ? formatDuration(sec) : "00:00",
+        thumbnail: coverUrl,
+        requester
+      };
+    });
+  } catch (err) {
+    console.warn("resolveSpotifyCollection error:", err.message);
+    return null;
+  }
+}
+
 /**
  * Resolve query/URL into track objects
  */
 async function resolveTracks(query, allowedHosts = [], requester = null, playlistConfig = {}) {
   const trimmed = query.trim();
 
-  const playlistUrl = parsePlaylistUrl(trimmed);
-  if (playlistUrl?.provider === "spotify") {
-    return resolveSpotifyPlaylist(trimmed, allowedHosts, requester, playlistConfig);
+  // 0. Cek YouTube Playlist (list=...)
+  let ytListId = null;
+  try {
+    const parsed = new URL(trimmed);
+    if (["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"].includes(parsed.hostname)) {
+      ytListId = parsed.searchParams.get("list");
+    }
+  } catch {}
+
+  if (ytListId) {
+    try {
+      const listResult = await ytSearch({ listId: ytListId });
+      if (listResult?.videos?.length > 0) {
+        return listResult.videos.slice(0, 50).map((v) => {
+          const sec = v.duration?.seconds || 0;
+          return {
+            title: v.title,
+            source: "youtube",
+            url: `https://www.youtube.com/watch?v=${v.videoId}`,
+            duration: sec,
+            durationFormatted: v.duration?.timestamp || formatDuration(sec),
+            thumbnail: v.thumbnail || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+            requester
+          };
+        });
+      }
+    } catch (err) {
+      console.warn("YouTube playlist resolving error:", err.message);
+    }
   }
 
-  if (playlistUrl) {
-    const catalog = readAudioCatalog(playlistConfig.audioCatalogPath);
-    return resolvePlaylist(trimmed, {
-      ...playlistConfig,
-      catalog,
-      allowedHosts,
-      requester
-    });
+  // 0.5. Cek Spotify Playlist / Album
+  const spCollection = await resolveSpotifyCollection(trimmed, requester);
+  if (spCollection && spCollection.length > 0) {
+    return spCollection;
   }
 
   // 1. Cek YouTube URL (watch, youtu.be, shorts)
@@ -458,6 +598,23 @@ async function resolveTracks(query, allowedHosts = [], requester = null, playlis
           thumbnail: scInfo.thumbnail || null,
           requester
         }];
+      } else if (scType === "playlist") {
+        const scPlaylist = await play.soundcloud(trimmed);
+        const scTracks = await scPlaylist.all_tracks();
+        if (Array.isArray(scTracks) && scTracks.length > 0) {
+          return scTracks.slice(0, 50).map((scInfo) => {
+            const sec = scInfo.durationInSec || 0;
+            return {
+              title: scInfo.name || "SoundCloud Track",
+              source: "soundcloud",
+              url: scInfo.url,
+              duration: sec,
+              durationFormatted: formatDuration(sec),
+              thumbnail: scInfo.thumbnail || null,
+              requester
+            };
+          });
+        }
       }
     } catch (err) {
       console.warn("SoundCloud resolving error:", err.message);
