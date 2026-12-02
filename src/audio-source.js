@@ -560,9 +560,13 @@ async function resolveTracks(query, allowedHosts = [], requester = null, playlis
       });
 
       if (html) {
-        const m = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
-        if (m) {
-          const data = JSON.parse(m[1]);
+        const marker = "var ytInitialData = ";
+        const startIdx = html.indexOf(marker);
+        if (startIdx !== -1) {
+          const jsonStart = startIdx + marker.length;
+          const endIdx = html.indexOf(";</script>", jsonStart);
+          if (endIdx !== -1) {
+            const data = JSON.parse(html.slice(jsonStart, endIdx));
           const videos = [];
           const walk = (o) => {
             if (!o || typeof o !== "object" || videos.length >= 500) return;
@@ -587,6 +591,7 @@ async function resolveTracks(query, allowedHosts = [], requester = null, playlis
                 requester
               };
             });
+          }
           }
         }
       }
