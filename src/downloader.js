@@ -62,30 +62,77 @@ async function convertStreamToMp3(inputStream, outPath) {
   });
 }
 
+async function streamToTempFile(stream, filePath, maxBytes = MAX_DISCORD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(filePath);
+    let total = 0;
+    stream.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        stream.destroy();
+        out.destroy();
+        try { fs.unlinkSync(filePath); } catch {}
+        reject(new Error("Ukuran file melebihi batas upload Discord (25 MB)."));
+      }
+    });
+    stream.on("error", (err) => {
+      out.destroy();
+      reject(err);
+    });
+    out.on("finish", () => resolve(filePath));
+    out.on("error", reject);
+    stream.pipe(out);
+  });
+}
+
+async function mergeVideoAudio(videoPath, audioPath, outPath) {
+  return new Promise((resolve, reject) => {
+    const ff = spawn(ffmpegPath, [
+      "-i", videoPath,
+      "-i", audioPath,
+      "-c:v", "copy",
+      "-c:a", "aac",
+      "-shortest",
+      "-y",
+      outPath
+    ], { stdio: ["ignore", "ignore", "pipe"] });
+
+    let errLog = "";
+    ff.stderr.on("data", (d) => { errLog += d.toString(); });
+    ff.on("error", reject);
+    ff.on("close", (code) => {
+      if (code === 0 && fs.existsSync(outPath)) {
+        const size = fs.statSync(outPath).size;
+        if (size > MAX_DISCORD_BYTES) {
+          try { fs.unlinkSync(outPath); } catch {}
+          return reject(new Error(`Ukuran video MP4 terlalu besar (${(size / 1024 / 1024).toFixed(1)} MB). Batas Discord 25 MB.`));
+        }
+        return resolve(outPath);
+      }
+      reject(new Error(`FFmpeg gagal menggabungkan video & audio (code ${code}): ${errLog.slice(-150)}`));
+    });
+  });
+}
+
 async function downloadYouTube(ytUrl, format, outPath) {
   if (format === "mp3") {
     const stream = ytdl.download(ytUrl, { filter: (f) => f.hasAudio });
     return convertStreamToMp3(stream, outPath);
   }
-  // mp4 (itag 18 = 360p MP4 dengan audio & video)
-  const stream = ytdl.download(ytUrl, { quality: 18 });
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    stream.on("data", (chunk) => {
-      total += chunk.length;
-      if (total > MAX_DISCORD_BYTES) {
-        stream.destroy();
-        return reject(new Error("Ukuran video MP4 melebihi batas upload Discord (25 MB)."));
-      }
-      chunks.push(chunk);
-    });
-    stream.on("end", () => {
-      fs.writeFileSync(outPath, Buffer.concat(chunks));
-      resolve(outPath);
-    });
-    stream.on("error", reject);
-  });
+  // mp4: unduh video & audio terpisah lalu gabungkan dengan ffmpeg
+  const ts = Date.now();
+  const tempVideo = path.join(os.tmpdir(), `yt_v_${ts}.mp4`);
+  const tempAudio = path.join(os.tmpdir(), `yt_a_${ts}.m4a`);
+  try {
+    await Promise.all([
+      streamToTempFile(ytdl.download(ytUrl, { filter: (f) => f.hasVideo }), tempVideo),
+      streamToTempFile(ytdl.download(ytUrl, { filter: (f) => f.hasAudio }), tempAudio)
+    ]);
+    return await mergeVideoAudio(tempVideo, tempAudio, outPath);
+  } finally {
+    try { fs.unlinkSync(tempVideo); } catch {}
+    try { fs.unlinkSync(tempAudio); } catch {}
+  }
 }
 
 async function downloadTikTok(url, format) {
