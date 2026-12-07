@@ -211,8 +211,20 @@ async function downloadMedia(url, format = "mp3") {
     return downloadTikTok(trimmed, fmt);
   }
 
-  if (trimmed.includes("instagram.com") || trimmed.includes("facebook.com") || trimmed.includes("fb.watch")) {
-    return downloadViaRapidApi(trimmed, fmt);
+  if (trimmed.includes("instagram.com")) {
+    try {
+      return await downloadViaRapidApi(trimmed, fmt);
+    } catch {
+      return downloadInstagram(trimmed, fmt);
+    }
+  }
+
+  if (trimmed.includes("facebook.com") || trimmed.includes("fb.watch")) {
+    try {
+      return await downloadViaRapidApi(trimmed, fmt);
+    } catch {
+      return downloadViaCobalt(trimmed, fmt);
+    }
   }
 
   // YouTube, Spotify, SoundCloud -> resolve ke YouTube jika perlu
