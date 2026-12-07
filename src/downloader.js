@@ -105,6 +105,29 @@ async function downloadTikTok(url, format) {
   return { filePath: outPath, title: json.data.title || "TikTok Media" };
 }
 
+async function downloadInstagram(url, format) {
+  const res = await fetch("https://v3.saveig.app/api/ajaxSearch", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    },
+    body: new URLSearchParams({ q: url, t: "media", lang: "en" }).toString(),
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!res.ok) throw new Error(`Gagal menghubungi server Instagram (HTTP ${res.status}).`);
+  const json = await res.json();
+  if (!json.data) throw new Error("Konten Instagram tidak ditemukan atau bersifat Private.");
+
+  const matches = [...json.data.matchAll(/href="(https:\/\/[^"]+)"/g)].map((m) => m[1]);
+  const mediaUrl = matches.find((u) => u.includes("dl.snapcdn.app") || u.includes("scontent") || u.includes(".mp4")) || matches[0];
+  if (!mediaUrl) throw new Error("Link download Instagram tidak ditemukan.");
+
+  const outPath = path.join(os.tmpdir(), `instagram_${Date.now()}.${format}`);
+  await downloadToFile(mediaUrl, outPath);
+  return { filePath: outPath, title: "Instagram Media" };
+}
+
 async function downloadViaCobalt(url, format) {
   const res = await fetch("https://api.cobalt.tools/", {
     method: "POST",
@@ -141,7 +164,11 @@ async function downloadMedia(url, format = "mp3") {
     return downloadTikTok(trimmed, fmt);
   }
 
-  if (trimmed.includes("instagram.com") || trimmed.includes("facebook.com") || trimmed.includes("fb.watch")) {
+  if (trimmed.includes("instagram.com")) {
+    return downloadInstagram(trimmed, fmt);
+  }
+
+  if (trimmed.includes("facebook.com") || trimmed.includes("fb.watch")) {
     return downloadViaCobalt(trimmed, fmt);
   }
 
