@@ -105,6 +105,46 @@ async function downloadTikTok(url, format) {
   return { filePath: outPath, title: json.data.title || "TikTok Media" };
 }
 
+async function downloadViaRapidApi(url, format) {
+  const apiKey = process.env.RAPIDAPI_KEY || "384cecf4b9msha2226800320c222p19dcf9jsn9707233a9af9";
+  const apiHost = process.env.RAPIDAPI_HOST || "instagram-downloader-download-instagram-videos-stories1.p.rapidapi.com";
+
+  const res = await fetch(
+    `https://${apiHost}/get-info-rapidapi?url=${encodeURIComponent(url)}`,
+    {
+      headers: {
+        "x-rapidapi-host": apiHost,
+        "x-rapidapi-key": apiKey
+      },
+      signal: AbortSignal.timeout(20000)
+    }
+  );
+  if (!res.ok) throw new Error(`Gagal menghubungi RapidAPI (HTTP ${res.status}).`);
+  const json = await res.json();
+  if (json.error || !json.download_url) {
+    throw new Error(json.message || "Media tidak ditemukan atau bersifat Private.");
+  }
+
+  const title = sanitizeFilename(json.caption || json.shortcode || "media");
+  if (format === "mp3") {
+    if (json.audio) {
+      const outPath = path.join(os.tmpdir(), `${title}_${Date.now()}.mp3`);
+      await downloadToFile(json.audio, outPath);
+      return { filePath: outPath, title: json.caption?.slice(0, 60) || "Downloaded Audio" };
+    }
+    const tempMp4 = path.join(os.tmpdir(), `${title}_${Date.now()}.mp4`);
+    const outMp3 = path.join(os.tmpdir(), `${title}_${Date.now()}.mp3`);
+    await downloadToFile(json.download_url, tempMp4);
+    await convertStreamToMp3(fs.createReadStream(tempMp4), outMp3);
+    try { fs.unlinkSync(tempMp4); } catch {}
+    return { filePath: outMp3, title: json.caption?.slice(0, 60) || "Downloaded Audio" };
+  }
+
+  const outPath = path.join(os.tmpdir(), `${title}_${Date.now()}.mp4`);
+  await downloadToFile(json.download_url, outPath);
+  return { filePath: outPath, title: json.caption?.slice(0, 60) || "Downloaded Video" };
+}
+
 async function downloadInstagram(url, format) {
   const match = url.match(/instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i);
   if (!match) throw new Error("Link Instagram tidak valid (gunakan link post/reel).");
@@ -171,15 +211,8 @@ async function downloadMedia(url, format = "mp3") {
     return downloadTikTok(trimmed, fmt);
   }
 
-  if (trimmed.includes("instagram.com")) {
-    if (process.env.COBALT_API_KEY) {
-      return downloadViaCobalt(trimmed, fmt);
-    }
-    return downloadInstagram(trimmed, fmt);
-  }
-
-  if (trimmed.includes("facebook.com") || trimmed.includes("fb.watch")) {
-    return downloadViaCobalt(trimmed, fmt);
+  if (trimmed.includes("instagram.com") || trimmed.includes("facebook.com") || trimmed.includes("fb.watch")) {
+    return downloadViaRapidApi(trimmed, fmt);
   }
 
   // YouTube, Spotify, SoundCloud -> resolve ke YouTube jika perlu
