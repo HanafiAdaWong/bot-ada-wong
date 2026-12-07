@@ -67,8 +67,8 @@ async function downloadYouTube(ytUrl, format, outPath) {
     const stream = ytdl.download(ytUrl, { filter: (f) => f.hasAudio });
     return convertStreamToMp3(stream, outPath);
   }
-  // mp4
-  const stream = ytdl.download(ytUrl);
+  // mp4 (itag 18 = 360p MP4 dengan audio & video)
+  const stream = ytdl.download(ytUrl, { quality: 18 });
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -213,11 +213,7 @@ async function downloadMedia(url, format = "mp3") {
   }
 
   if (trimmed.includes("instagram.com")) {
-    try {
-      return await downloadViaRapidApi(trimmed, fmt);
-    } catch {
-      return downloadInstagram(trimmed, fmt);
-    }
+    return downloadViaRapidApi(trimmed, fmt);
   }
 
   if (trimmed.includes("facebook.com") || trimmed.includes("fb.watch")) {
