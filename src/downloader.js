@@ -64,11 +64,11 @@ async function convertStreamToMp3(inputStream, outPath) {
 
 async function downloadYouTube(ytUrl, format, outPath) {
   if (format === "mp3") {
-    const stream = await ytdl.download(ytUrl, { filter: (f) => f.hasAudio && !f.hasVideo });
+    const stream = ytdl.download(ytUrl, { filter: (f) => f.hasAudio });
     return convertStreamToMp3(stream, outPath);
   }
   // mp4
-  const stream = await ytdl.download(ytUrl, { filter: (f) => f.hasAudio && f.hasVideo });
+  const stream = ytdl.download(ytUrl);
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
