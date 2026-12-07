@@ -108,9 +108,10 @@ async function downloadTikTok(url, format) {
 async function downloadViaRapidApi(url, format) {
   const apiKey = process.env.RAPIDAPI_KEY || "384cecf4b9msha2226800320c222p19dcf9jsn9707233a9af9";
   const apiHost = process.env.RAPIDAPI_HOST || "instagram-downloader-download-instagram-videos-stories1.p.rapidapi.com";
+  const cleanUrl = url.split("?")[0];
 
   const res = await fetch(
-    `https://${apiHost}/get-info-rapidapi?url=${encodeURIComponent(url)}`,
+    `https://${apiHost}/get-info-rapidapi?url=${encodeURIComponent(cleanUrl)}`,
     {
       headers: {
         "x-rapidapi-host": apiHost,
