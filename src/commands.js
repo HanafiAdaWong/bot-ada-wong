@@ -74,6 +74,28 @@ const commands = [
       .setDescription("Aktifkan mode 24/7")
       .setRequired(true)),
   new SlashCommandBuilder()
+    .setName("profile")
+    .setDescription("Menampilkan profil mendengarkan musik (Top Server, Top Friends, Top 10 Tracks)")
+    .addUserOption((option) => option
+      .setName("user")
+      .setDescription("Lihat profil user lain (opsional)")
+      .setRequired(false)),
+  new SlashCommandBuilder()
+    .setName("download")
+    .setDescription("Download MP3 atau MP4 dari YouTube, TikTok, IG, FB, Spotify, SoundCloud")
+    .addStringOption((option) => option
+      .setName("url")
+      .setDescription("Link video/lagu yang ingin diunduh")
+      .setRequired(true))
+    .addStringOption((option) => option
+      .setName("format")
+      .setDescription("Format file (mp3 atau mp4)")
+      .setRequired(false)
+      .addChoices(
+        { name: "MP3 (Audio)", value: "mp3" },
+        { name: "MP4 (Video)", value: "mp4" }
+      )),
+  new SlashCommandBuilder()
     .setName("help")
     .setDescription("Menampilkan daftar perintah dan panduan bot Ada Wong")
 ];

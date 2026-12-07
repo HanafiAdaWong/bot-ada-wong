@@ -1,10 +1,12 @@
 require("dotenv").config();
 
 const express = require("express");
+const fs = require("node:fs");
 const path = require("node:path");
 const { timingSafeEqual } = require("node:crypto");
 const {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   StringSelectMenuBuilder,
@@ -26,6 +28,8 @@ const { createSettingsStore } = require("./settings-store");
 const { readConfig } = require("./config");
 const { resolveTracks, fetchLyrics, searchTracks, formatDuration } = require("./audio-source");
 const { parsePlaylistUrl } = require("./playlist-source");
+const { recordListening, getUserProfile, formatStatDuration } = require("./stats-store");
+const { downloadMedia } = require("./downloader");
 
 const config = readConfig();
 const settings = createSettingsStore(config.dataDir);
@@ -193,6 +197,40 @@ function createMusicCard(statusTitle, track, queue, guild) {
   }
 
   return embed;
+}
+
+function createProfileEmbed(user) {
+  const profile = getUserProfile(user.id);
+  const formatList = (items, emptyText) => {
+    if (!items || items.length === 0) return emptyText;
+    return items
+      .map((item, idx) => `\`${idx + 1}\` **${formatStatDuration(item.seconds)}** • ${item.name || item.title}`)
+      .join("\n");
+  };
+
+  return new EmbedBuilder()
+    .setColor(0x7c2d36)
+    .setAuthor({ name: `${user.username} — ADA WONG MUSIC`, iconURL: user.displayAvatarURL({ size: 256 }) })
+    .setThumbnail(user.displayAvatarURL({ size: 256 }))
+    .addFields(
+      {
+        name: "TOP SERVERS",
+        value: formatList(profile.topServers, "_Belum ada data server_"),
+        inline: true
+      },
+      {
+        name: "TOP FRIENDS",
+        value: formatList(profile.topFriends, "_Belum ada data teman_"),
+        inline: true
+      },
+      {
+        name: "TOP TRACKS (Top 10)",
+        value: formatList(profile.topTracks, "_Belum ada data lagu_"),
+        inline: false
+      }
+    )
+    .setFooter({ text: "Ada Wong Music Profile" })
+    .setTimestamp();
 }
 
 /**
@@ -850,6 +888,29 @@ async function handleCommand(interaction) {
       settings.update(guildId, { stayInVoice: false, voiceChannelId: null });
       return interaction.reply("Mode 24/7 dimatikan.");
     }
+    case "profile": {
+      const targetUser = interaction.options.getUser("user") || interaction.user;
+      return interaction.reply({ embeds: [createProfileEmbed(targetUser)], ephemeral: false });
+    }
+    case "download": {
+      const url = interaction.options.getString("url", true);
+      const format = interaction.options.getString("format") || "mp3";
+      await interaction.deferReply();
+      try {
+        const result = await downloadMedia(url, format);
+        const attachment = new AttachmentBuilder(result.filePath, {
+          name: path.basename(result.filePath)
+        });
+        await interaction.editReply({
+          content: `✅ Berhasil mengunduh **${result.title}** (\`${format.toUpperCase()}\`)`,
+          files: [attachment]
+        });
+        try { fs.unlinkSync(result.filePath); } catch {}
+      } catch (err) {
+        await interaction.editReply(`❌ Gagal mengunduh: ${err.message}`);
+      }
+      return;
+    }
     case "help": {
       return interaction.reply({ embeds: [createHelpEmbed()], ephemeral: false });
     }
@@ -1011,6 +1072,42 @@ client.on(Events.MessageCreate, async (message) => {
     });
   }
 
+  // awprofile
+  if (lower === "awprofile") {
+    const targetUser = message.mentions.users.first() || message.author;
+    return message.reply({ embeds: [createProfileEmbed(targetUser)] });
+  }
+
+  // awdl / awdownload [mp3|mp4] <url>
+  if (lower.startsWith("awdl ") || lower.startsWith("awdownload ")) {
+    const rawArgs = content.slice(content.indexOf(" ") + 1).trim();
+    const parts = rawArgs.split(/\s+/);
+    let format = "mp3";
+    let url = rawArgs;
+    if (parts[0] && (parts[0].toLowerCase() === "mp3" || parts[0].toLowerCase() === "mp4")) {
+      format = parts[0].toLowerCase();
+      url = parts.slice(1).join(" ").trim();
+    }
+    if (!url) {
+      return message.reply("Format: `awdl mp3 <link>` atau `awdl mp4 <link>`");
+    }
+    const statusMsg = await message.reply(`⏳ Sedang mengunduh **${format.toUpperCase()}**...`);
+    try {
+      const result = await downloadMedia(url, format);
+      const attachment = new AttachmentBuilder(result.filePath, {
+        name: path.basename(result.filePath)
+      });
+      await statusMsg.edit({
+        content: `✅ Berhasil mengunduh **${result.title}** (\`${format.toUpperCase()}\`)`,
+        files: [attachment]
+      });
+      try { fs.unlinkSync(result.filePath); } catch {}
+    } catch (err) {
+      await statusMsg.edit(`❌ Gagal mengunduh: ${err.message}`);
+    }
+    return;
+  }
+
   // awhelp / awh
   if (lower === "awhelp" || lower === "awh") {
     return message.reply({ embeds: [createHelpEmbed()] });
@@ -1039,6 +1136,29 @@ client.on(Events.InteractionCreate, (interaction) => {
 
 client.once(Events.ClientReady, async (readyClient) => {
   logger.info(`${readyClient.user.tag} (Ada Wong) berhasil online.`);
+
+  // Catat statistik mendengarkan setiap 30 detik untuk fitur awprofile
+  setInterval(() => {
+    for (const [guildId, queue] of music.queues.entries()) {
+      if (!queue.current || !queue.voiceChannelId) continue;
+      if (queue.player?.state?.status !== "playing") continue;
+      const guild = readyClient.guilds.cache.get(guildId);
+      const channel = guild?.channels.cache.get(queue.voiceChannelId);
+      if (!guild || !channel?.isVoiceBased()) continue;
+      const members = channel.members
+        .filter((m) => !m.user.bot)
+        .map((m) => ({ id: m.user.id, username: m.user.username }));
+      if (members.length > 0) {
+        recordListening({
+          guildId,
+          guildName: guild.name,
+          trackTitle: queue.current.title,
+          durationSeconds: 30,
+          members
+        });
+      }
+    }
+  }, 30000);
 
   const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${config.clientId}&scope=bot%20applications.commands&permissions=8`;
   logger.info(`🔗 Link invite bot dengan izin lengkap: ${inviteUrl}`);

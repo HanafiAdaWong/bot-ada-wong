@@ -77,6 +77,13 @@ function createMusicManager({ allowedHosts, logger }) {
     queues.set(guildId, queue);
 
     player.on(AudioPlayerStatus.Idle, async () => {
+      if (queue.stopping) {
+        queue.stopping = false;
+        stopProcess(queue);
+        queue.current = null;
+        queue.currentResource = null;
+        return;
+      }
       const previous = queue.current;
       stopProcess(queue);
       queue.current = null;
@@ -235,6 +242,7 @@ function createMusicManager({ allowedHosts, logger }) {
 
   function addTrack(guildId, track, defaults) {
     const queue = getQueue(guildId, defaults);
+    queue.stopping = false;
     if (queue.tracks.length >= MAX_QUEUE_SIZE) {
       throw new Error(`Antrean penuh (maksimal ${MAX_QUEUE_SIZE} lagu).`);
     }
@@ -248,6 +256,7 @@ function createMusicManager({ allowedHosts, logger }) {
 
   function addTracks(guildId, tracks, defaults) {
     const queue = getQueue(guildId, defaults);
+    queue.stopping = false;
     const available = MAX_QUEUE_SIZE - queue.tracks.length;
     if (available <= 0) {
       throw new Error(`Antrean penuh (maksimal ${MAX_QUEUE_SIZE} lagu).`);
@@ -292,6 +301,7 @@ function createMusicManager({ allowedHosts, logger }) {
   function stop(guildId) {
     const queue = queues.get(guildId);
     if (!queue) return null;
+    queue.stopping = true;
     queue.tracks = [];
     queue.lastTrack = null;
     queue.preloadedAutoplay = null;
