@@ -172,6 +172,9 @@ async function downloadMedia(url, format = "mp3") {
   }
 
   if (trimmed.includes("instagram.com")) {
+    if (process.env.COBALT_API_KEY) {
+      return downloadViaCobalt(trimmed, fmt);
+    }
     return downloadInstagram(trimmed, fmt);
   }
 
