@@ -106,26 +106,29 @@ async function downloadTikTok(url, format) {
 }
 
 async function downloadInstagram(url, format) {
-  const res = await fetch("https://v3.saveig.app/api/ajaxSearch", {
-    method: "POST",
+  const match = url.match(/instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i);
+  if (!match) throw new Error("Link Instagram tidak valid (gunakan link post/reel).");
+  const shortcode = match[1];
+
+  const res = await fetch(`https://www.instagram.com/p/${shortcode}/embed/captioned/`, {
     headers: {
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      "Accept-Language": "en-US,en;q=0.9"
     },
-    body: new URLSearchParams({ q: url, t: "media", lang: "en" }).toString(),
     signal: AbortSignal.timeout(15000)
   });
-  if (!res.ok) throw new Error(`Gagal menghubungi server Instagram (HTTP ${res.status}).`);
-  const json = await res.json();
-  if (!json.data) throw new Error("Konten Instagram tidak ditemukan atau bersifat Private.");
+  if (!res.ok) throw new Error(`Gagal mengakses Instagram (HTTP ${res.status}).`);
+  const html = await res.text();
 
-  const matches = [...json.data.matchAll(/href="(https:\/\/[^"]+)"/g)].map((m) => m[1]);
-  const mediaUrl = matches.find((u) => u.includes("dl.snapcdn.app") || u.includes("scontent") || u.includes(".mp4")) || matches[0];
-  if (!mediaUrl) throw new Error("Link download Instagram tidak ditemukan.");
+  const videoMatch = html.match(/"video_url":"(https:[^"]+)"/) || html.match(/src="(https:\/\/[^"]*\.mp4[^"]*)"/);
+  if (!videoMatch) {
+    throw new Error("Video tidak ditemukan di postingan Instagram ini (mungkin berupa foto atau akun Private).");
+  }
 
-  const outPath = path.join(os.tmpdir(), `instagram_${Date.now()}.${format}`);
+  const mediaUrl = videoMatch[1].replace(/\\u0026/g, "&").replace(/\\\//g, "/");
+  const outPath = path.join(os.tmpdir(), `instagram_${shortcode}_${Date.now()}.${format}`);
   await downloadToFile(mediaUrl, outPath);
-  return { filePath: outPath, title: "Instagram Media" };
+  return { filePath: outPath, title: `Instagram ${shortcode}` };
 }
 
 async function downloadViaCobalt(url, format) {
