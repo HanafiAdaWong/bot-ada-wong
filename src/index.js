@@ -1138,7 +1138,11 @@ client.once(Events.ClientReady, async (readyClient) => {
   logger.info(`${readyClient.user.tag} (Ada Wong) berhasil online.`);
 
   try {
-    await readyClient.application.commands.set(commands.map((c) => c.toJSON()));
+    const commandPayload = commands.map((c) => c.toJSON());
+    await readyClient.application.commands.set(commandPayload);
+    for (const guild of readyClient.guilds.cache.values()) {
+      await guild.commands.set(commandPayload).catch(() => {});
+    }
     logger.info("Slash commands berhasil didaftarkan otomatis.");
   } catch (err) {
     logger.warn("Gagal mendaftarkan slash commands otomatis:", err.message);
