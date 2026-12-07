@@ -126,24 +126,24 @@ async function downloadViaRapidApi(url, format) {
     throw new Error(json.message || "Media tidak ditemukan atau bersifat Private.");
   }
 
-  const title = sanitizeFilename(json.caption || json.shortcode || "media");
+  const captionTitle = (json.caption || json.shortcode || "Instagram Media").slice(0, 80);
   if (format === "mp3") {
     if (json.audio) {
-      const outPath = path.join(os.tmpdir(), `${title}_${Date.now()}.mp3`);
+      const outPath = path.join(os.tmpdir(), `ig_${Date.now()}.mp3`);
       await downloadToFile(json.audio, outPath);
-      return { filePath: outPath, title: json.caption?.slice(0, 60) || "Downloaded Audio" };
+      return { filePath: outPath, title: captionTitle };
     }
-    const tempMp4 = path.join(os.tmpdir(), `${title}_${Date.now()}.mp4`);
-    const outMp3 = path.join(os.tmpdir(), `${title}_${Date.now()}.mp3`);
+    const tempMp4 = path.join(os.tmpdir(), `ig_tmp_${Date.now()}.mp4`);
+    const outMp3 = path.join(os.tmpdir(), `ig_${Date.now()}.mp3`);
     await downloadToFile(json.download_url, tempMp4);
     await convertStreamToMp3(fs.createReadStream(tempMp4), outMp3);
     try { fs.unlinkSync(tempMp4); } catch {}
-    return { filePath: outMp3, title: json.caption?.slice(0, 60) || "Downloaded Audio" };
+    return { filePath: outMp3, title: captionTitle };
   }
 
-  const outPath = path.join(os.tmpdir(), `${title}_${Date.now()}.mp4`);
+  const outPath = path.join(os.tmpdir(), `ig_${Date.now()}.mp4`);
   await downloadToFile(json.download_url, outPath);
-  return { filePath: outPath, title: json.caption?.slice(0, 60) || "Downloaded Video" };
+  return { filePath: outPath, title: captionTitle };
 }
 
 async function downloadInstagram(url, format) {
