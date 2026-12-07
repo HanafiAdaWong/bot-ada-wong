@@ -64,11 +64,11 @@ async function convertStreamToMp3(inputStream, outPath) {
 
 async function downloadYouTube(ytUrl, format, outPath) {
   if (format === "mp3") {
-    const stream = await ytdl.download(ytUrl, { filter: "audioonly", quality: "highestaudio" });
+    const stream = await ytdl.download(ytUrl, { filter: (f) => f.hasAudio && !f.hasVideo, quality: "highestaudio" });
     return convertStreamToMp3(stream, outPath);
   }
   // mp4
-  const stream = await ytdl.download(ytUrl, { filter: "audioandvideo", quality: "highest" });
+  const stream = await ytdl.download(ytUrl, { filter: (f) => f.hasAudio && f.hasVideo, quality: "highest" });
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -132,12 +132,16 @@ async function downloadInstagram(url, format) {
 }
 
 async function downloadViaCobalt(url, format) {
+  const headers = {
+    "Accept": "application/json",
+    "Content-Type": "application/json"
+  };
+  if (process.env.COBALT_API_KEY) {
+    headers["Authorization"] = `Api-Key ${process.env.COBALT_API_KEY}`;
+  }
   const res = await fetch("https://api.cobalt.tools/", {
     method: "POST",
-    headers: {
-      "Accept": "application/json",
-      "Content-Type": "application/json"
-    },
+    headers,
     body: JSON.stringify({
       url,
       downloadMode: format === "mp3" ? "audio" : "auto",
