@@ -1137,6 +1137,13 @@ client.on(Events.InteractionCreate, (interaction) => {
 client.once(Events.ClientReady, async (readyClient) => {
   logger.info(`${readyClient.user.tag} (Ada Wong) berhasil online.`);
 
+  try {
+    await readyClient.application.commands.set(commands.map((c) => c.toJSON()));
+    logger.info("Slash commands berhasil didaftarkan otomatis.");
+  } catch (err) {
+    logger.warn("Gagal mendaftarkan slash commands otomatis:", err.message);
+  }
+
   // Catat statistik mendengarkan setiap 30 detik untuk fitur awprofile
   setInterval(() => {
     for (const [guildId, queue] of music.queues.entries()) {
